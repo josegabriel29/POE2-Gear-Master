@@ -1,6 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-import json, re, threading, webbrowser
+import json, re, threading, webbrowser, base64, zlib, xml.etree.ElementTree as ET, subprocess, tempfile, os
 from pathlib import Path
 import requests
 
@@ -104,11 +104,14 @@ class App(tk.Tk):
         self.gear_tab = tk.Frame(self.tabs, bg="#17202c")
         self.compare_tab = tk.Frame(self.tabs, bg="#17202c")
         self.account_tab = tk.Frame(self.tabs, bg="#17202c")
+        self.pob_tab = tk.Frame(self.tabs, bg="#17202c")
+        self.tabs.add(self.pob_tab, text="PoB Damage Engine")
         self.tabs.add(self.account_tab, text="GGG Account Import")
         self.tabs.add(self.market_tab, text="Market Price")
         self.tabs.add(self.gear_tab, text="My Gear")
         self.tabs.add(self.compare_tab, text="Upgrade Compare")
         self.build_account()
+        self.build_pob()
         self.build_market()
         self.build_gear()
         self.build_compare()
@@ -140,6 +143,188 @@ class App(tk.Tk):
         self.tabs.select(self.gear_tab)
         self.paste_clipboard()
         self.status.set("Clipboard item ready. Choose a slot and save it.")
+
+    def build_pob(self):
+        f = self.pob_tab
+        top = tk.Frame(f, bg="#17202c"); top.pack(fill="x", padx=14, pady=12)
+        tk.Label(top, text="Path of Building PoE2 source folder", bg="#17202c", fg="white").grid(row=0, column=0, sticky="w")
+        self.pob_source_var = tk.StringVar()
+        ttk.Entry(top, textvariable=self.pob_source_var, width=74).grid(row=1, column=0, padx=(0,8), sticky="ew")
+        ttk.Button(top, text="Browse", command=self.choose_pob_source).grid(row=1, column=1)
+        tk.Label(top, text="LuaJIT executable (luajit.exe)", bg="#17202c", fg="white").grid(row=2, column=0, sticky="w", pady=(8,0))
+        self.luajit_var = tk.StringVar()
+        ttk.Entry(top, textvariable=self.luajit_var, width=74).grid(row=3, column=0, padx=(0,8), sticky="ew")
+        ttk.Button(top, text="Browse", command=self.choose_luajit).grid(row=3, column=1)
+        top.columnconfigure(0, weight=1)
+        codebox = tk.LabelFrame(f, text="Paste Path of Building export code", bg="#17202c", fg="#f3b64b")
+        codebox.pack(fill="x", padx=14, pady=6)
+        self.pob_code_text = tk.Text(codebox, height=4, bg="#0d1520", fg="#d9e3f0", insertbackground="white", wrap="word")
+        self.pob_code_text.pack(fill="x", padx=8, pady=8)
+        buttons = tk.Frame(f, bg="#17202c"); buttons.pack(fill="x", padx=14, pady=4)
+        ttk.Button(buttons, text="Decode / Preview Build", command=self.preview_pob_build).pack(side="left")
+        ttk.Button(buttons, text="Save Build XML", command=self.save_pob_xml).pack(side="left", padx=8)
+        candidate = tk.LabelFrame(f, text="Candidate item test (PoB calculation)", bg="#17202c", fg="#f3b64b")
+        candidate.pack(fill="x", padx=14, pady=8)
+        row = tk.Frame(candidate, bg="#17202c"); row.pack(fill="x", padx=8, pady=6)
+        tk.Label(row, text="Replace slot:", bg="#17202c", fg="white").pack(side="left")
+        self.pob_slot_var = tk.StringVar(value="Weapon 1")
+        ttk.Combobox(row, textvariable=self.pob_slot_var,
+                     values=["Weapon 1","Weapon 2","Helmet","Body Armour","Gloves","Boots","Amulet","Ring 1","Ring 2","Ring 3","Belt","Charm 1","Charm 2","Charm 3","Flask 1","Flask 2"],
+                     width=18, state="readonly").pack(side="left", padx=8)
+        ttk.Button(row, text="Run PoB DPS comparison", command=self.run_pob_comparison).pack(side="left", padx=8)
+        self.pob_candidate_text = tk.Text(candidate, height=5, bg="#0d1520", fg="#d9e3f0", insertbackground="white", wrap="word")
+        self.pob_candidate_text.pack(fill="x", padx=8, pady=(0,8))
+        self.pob_result = tk.Text(f, bg="#0d1520", fg="#d9e3f0", insertbackground="white", wrap="word")
+        self.pob_result.pack(fill="both", expand=True, padx=14, pady=(0,14))
+        self.pob_result.insert("1.0", "Paste a PoB export code to preview the build. For true DPS comparison, configure the PoE2 PoB source folder and a LuaJIT executable. The runner uses PoB's own calculation output; it does not inject into or interact with the game.")
+
+    def choose_pob_source(self):
+        path = filedialog.askdirectory(title="Select Path of Building PoE2 source folder (contains src)")
+        if path:
+            self.pob_source_var.set(path)
+
+    def choose_luajit(self):
+        path = filedialog.askopenfilename(title="Select LuaJIT executable", filetypes=[("Executable","*.exe"),("All files","*.*")])
+        if path:
+            self.luajit_var.set(path)
+
+    def decode_pob_xml(self):
+        code = self.pob_code_text.get("1.0", "end").strip()
+        if not code:
+            raise ValueError("Paste a Path of Building export code first.")
+        code = re.sub(r"\\s+", "", code)
+        code += "=" * ((4 - len(code) % 4) % 4)
+        try:
+            compressed = base64.urlsafe_b64decode(code.encode("ascii"))
+        except Exception as e:
+            raise ValueError("That does not look like a valid URL-safe PoB export code.") from e
+        xml_bytes = None
+        for window in (zlib.MAX_WBITS, -zlib.MAX_WBITS, zlib.MAX_WBITS | 32):
+            try:
+                xml_bytes = zlib.decompress(compressed, window)
+                break
+            except zlib.error:
+                continue
+        if xml_bytes is None:
+            raise ValueError("Could not decompress this PoB code. Make sure you pasted the full export code.")
+        try:
+            root = ET.fromstring(xml_bytes)
+        except ET.ParseError as e:
+            raise ValueError("The decoded PoB data was not valid XML.") from e
+        if root.tag != "PathOfBuilding":
+            raise ValueError("This does not appear to be a Path of Building build.")
+        return root, xml_bytes
+
+    def pob_summary(self, root):
+        build = root.find("Build")
+        attrs = build.attrib if build is not None else {}
+        lines = ["PATH OF BUILDING BUILD IMPORT", "=" * 38,
+                 "Name: " + attrs.get("name", "Unnamed build"),
+                 "Class: " + attrs.get("className", "Unknown"),
+                 "Ascendancy: " + attrs.get("ascendClassName", "Not set"),
+                 "Level: " + attrs.get("level", "Unknown"),
+                 "Main skill group: " + attrs.get("mainSocketGroup", "Not specified")]
+        skills = root.find("Skills")
+        gems = []
+        if skills is not None:
+            for gem in skills.findall(".//Gem"):
+                name = gem.get("name") or gem.get("skillId") or "Unknown gem"
+                if name not in gems: gems.append(name)
+        lines += ["", "Gems detected: " + str(len(gems))]
+        lines += ["  • " + x for x in gems[:24]]
+        items = root.find("Items")
+        item_nodes = items.findall(".//Item") if items is not None else []
+        lines += ["", "Item entries: " + str(len(item_nodes))]
+        for node in item_nodes[:30]:
+            raw = node.text or ""
+            first = next((x.strip() for x in raw.splitlines() if x.strip()), "Unnamed item")
+            lines.append("  • " + first)
+        specs = root.findall(".//Spec")
+        lines += ["", "Passive tree specs: " + str(len(specs))]
+        for index, spec in enumerate(specs, 1):
+            nodes = spec.get("nodes", "").split(",")
+            lines.append(f"  • Spec {index}: {len([n for n in nodes if n.strip()])} allocated node IDs")
+        lines += ["", "The build code includes build configuration and item/skill data. PoB itself remains the source of truth for calculated DPS."]
+        return "\\n".join(lines)
+
+    def preview_pob_build(self):
+        try:
+            root, _ = self.decode_pob_xml()
+            self.pob_result.delete("1.0", "end")
+            self.pob_result.insert("1.0", self.pob_summary(root))
+            self.status.set("PoB build decoded successfully.")
+        except Exception as e:
+            messagebox.showerror("PoB import", str(e))
+
+    def save_pob_xml(self):
+        try:
+            _, data = self.decode_pob_xml()
+            path = filedialog.asksaveasfilename(defaultextension=".xml", filetypes=[("PoB XML","*.xml")], initialfile="POE2-build.xml")
+            if path:
+                Path(path).write_bytes(data)
+                self.status.set("Decoded PoB XML saved.")
+        except Exception as e:
+            messagebox.showerror("PoB import", str(e))
+
+    def run_pob_comparison(self):
+        try:
+            root, xml_bytes = self.decode_pob_xml()
+            source = Path(self.pob_source_var.get()).expanduser()
+            lua = Path(self.luajit_var.get()).expanduser()
+            runner = Path(__file__).with_name("pob_engine_runner.lua")
+            src_dir = source / "src"
+            if not (src_dir / "HeadlessWrapper.lua").is_file():
+                raise ValueError("Select the Path of Building PoE2 repository/source folder whose src directory contains HeadlessWrapper.lua.")
+            if not lua.is_file():
+                raise ValueError("Select a valid LuaJIT executable (luajit.exe).")
+            if not runner.is_file():
+                raise ValueError("pob_engine_runner.lua is missing. Download the complete project folder again.")
+            candidate = self.pob_candidate_text.get("1.0", "end").strip()
+            if not candidate:
+                raise ValueError("Paste the candidate item's complete in-game Ctrl+C text.")
+            slot = self.pob_slot_var.get()
+            work = APP_DIR / "pob_engine"
+            work.mkdir(parents=True, exist_ok=True)
+            xml_path, item_path, output_path = work / "build.xml", work / "candidate.txt", work / "result.json"
+            xml_path.write_bytes(xml_bytes)
+            item_path.write_text(candidate, encoding="utf-8")
+            if output_path.exists(): output_path.unlink()
+            self.status.set("Running Path of Building calculation…")
+            def worker():
+                try:
+                    result = subprocess.run([str(lua), str(runner), str(xml_path), str(item_path), slot, str(output_path)],
+                        cwd=str(src_dir), capture_output=True, text=True, timeout=120)
+                    if result.returncode != 0:
+                        raise RuntimeError((result.stderr or result.stdout or "PoB headless process failed")[-3500:])
+                    if not output_path.is_file():
+                        raise RuntimeError("PoB runner finished without writing a result file. " + (result.stdout or "")[-1000:])
+                    payload = json.loads(output_path.read_text(encoding="utf-8"))
+                    self.after(0, lambda: self.show_pob_result(payload))
+                except Exception as e:
+                    self.after(0, lambda: self.pob_failed(str(e)))
+            threading.Thread(target=worker, daemon=True).start()
+        except Exception as e:
+            messagebox.showerror("PoB engine setup", str(e))
+
+    def show_pob_result(self, data):
+        before, after = data.get("before", {}), data.get("after", {})
+        lines = ["PATH OF BUILDING ENGINE RESULT", "=" * 38,
+                 "Candidate slot: " + data.get("slot", "Unknown"),
+                 "Candidate item: " + data.get("candidate", "Unknown"), "",
+                 f"Combined DPS: {before.get('CombinedDPS', 0):,.2f} → {after.get('CombinedDPS', 0):,.2f}",
+                 f"DPS change: {data.get('dps_delta', 0):+,.2f} ({data.get('dps_percent', 0):+.2f}%)",
+                 f"Full DPS: {before.get('FullDPS', 0):,.2f} → {after.get('FullDPS', 0):,.2f}",
+                 f"Life: {before.get('Life', 0):,.0f} → {after.get('Life', 0):,.0f}",
+                 f"Energy Shield: {before.get('EnergyShield', 0):,.0f} → {after.get('EnergyShield', 0):,.0f}",
+                 f"Armour: {before.get('Armour', 0):,.0f} → {after.get('Armour', 0):,.0f}",
+                 f"Evasion: {before.get('Evasion', 0):,.0f} → {after.get('Evasion', 0):,.0f}",
+                 "", "These values come from the Path of Building PoE2 calculation engine for the imported build and candidate item."]
+        self.pob_result.delete("1.0", "end"); self.pob_result.insert("1.0", "\\n".join(lines))
+        self.status.set("Path of Building calculation completed.")
+
+    def pob_failed(self, error):
+        self.status.set("PoB engine calculation failed.")
+        messagebox.showerror("PoB engine error", error)
 
     def build_market(self):
         f = self.market_tab
