@@ -192,7 +192,7 @@ class App(tk.Tk):
         code = self.pob_code_text.get("1.0", "end").strip()
         if not code:
             raise ValueError("Paste a Path of Building export code first.")
-        code = re.sub(r"\\s+", "", code)
+        code = re.sub(r"\s+", "", code)
         code += "=" * ((4 - len(code) % 4) % 4)
         try:
             compressed = base64.urlsafe_b64decode(code.encode("ascii"))
@@ -245,7 +245,7 @@ class App(tk.Tk):
             nodes = spec.get("nodes", "").split(",")
             lines.append(f"  • Spec {index}: {len([n for n in nodes if n.strip()])} allocated node IDs")
         lines += ["", "The build code includes build configuration and item/skill data. PoB itself remains the source of truth for calculated DPS."]
-        return "\\n".join(lines)
+        return "\n".join(lines)
 
     def preview_pob_build(self):
         try:
