@@ -271,7 +271,7 @@ class App(tk.Tk):
             root, xml_bytes = self.decode_pob_xml()
             source = Path(self.pob_source_var.get()).expanduser()
             lua = Path(self.luajit_var.get()).expanduser()
-            runner = Path(__file__).with_name("pob_engine_runner.lua")
+            runner = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "pob_engine_runner.lua"
             src_dir = source / "src"
             if not (src_dir / "HeadlessWrapper.lua").is_file():
                 raise ValueError("Select the Path of Building PoE2 repository/source folder whose src directory contains HeadlessWrapper.lua.")
